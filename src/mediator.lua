@@ -1,12 +1,27 @@
-local function getUniqueId(obj)
-  return tonumber(tostring(obj):match(':%s*[0xX]*(%x+)'), 16)
+-- Ids are never reused. The address of an object would not do, Lua gives the
+-- memory of a collected subscriber to a new one.
+local lastId = 0
+
+local function getUniqueId()
+  lastId = lastId + 1
+  return lastId
 end
 
-local function Subscriber(fn, options)
+-- Turns a priority into an index between 1 and last
+local function toIndex(priority, last)
+  local index = math.floor(priority)
+
+  if not (index >= 1) then return 1 end
+  if index > last then return last end
+  return index
+end
+
+local function Subscriber(fn, options, channel)
   local sub = {
     options = options or {},
     fn = fn,
-    channel = nil,
+    channel = channel,
+    removed = false,
     update = function(self, options)
       if options then
         self.fn = options.fn or self.fn
@@ -14,7 +29,7 @@ local function Subscriber(fn, options)
       end
     end
   }
-  sub.id = getUniqueId(sub)
+  sub.id = getUniqueId()
   return sub
 end
 
@@ -27,21 +42,30 @@ local function Channel(namespace, parent)
     callbacks = {},
     channels = {},
     parent = parent,
+    published = nil, -- the list of callbacks that publish has used last
 
-    addSubscriber = function(self, fn, options)
-      local callback = Subscriber(fn, options)
-      local priority = (#self.callbacks + 1)
-
-      options = options or {}
-
-      if options.priority and
-        options.priority >= 0 and
-        options.priority < priority
-      then
-          priority = options.priority
+    -- Returns the list of callbacks for a change. A running publish keeps its
+    -- own list, therefore the first change after a publish works on a copy.
+    changeCallbacks = function(self)
+      if self.published == self.callbacks then
+        local copy = {}
+        for i=1, #self.callbacks do copy[i] = self.callbacks[i] end
+        self.callbacks = copy
+        self.published = nil
       end
 
-      table.insert(self.callbacks, priority, callback)
+      return self.callbacks
+    end,
+
+    addSubscriber = function(self, fn, options)
+      local callback = Subscriber(fn, options, self)
+      local index = #self.callbacks + 1
+
+      if options and options.priority then
+        index = toIndex(options.priority, index)
+      end
+
+      table.insert(self:changeCallbacks(), index, callback)
 
       return callback
     end,
@@ -62,9 +86,14 @@ local function Channel(namespace, parent)
     setPriority = function(self, id, priority)
       local callback = self:getSubscriber(id)
 
-      if callback.value then
-        table.remove(self.callbacks, callback.index)
-        table.insert(self.callbacks, priority, callback.value)
+      if callback then
+        -- the subscriber may belong to a subchannel
+        local channel = callback.value.channel
+        local index = toIndex(priority, #channel.callbacks)
+        local callbacks = channel:changeCallbacks()
+
+        table.remove(callbacks, callback.index)
+        table.insert(callbacks, index, callback.value)
       end
     end,
 
@@ -84,21 +113,27 @@ local function Channel(namespace, parent)
     removeSubscriber = function(self, id)
       local callback = self:getSubscriber(id)
 
-      if callback and callback.value then
-        for _, channel in pairs(self.channels) do
-          channel:removeSubscriber(id)
-        end
+      if callback then
+        -- the subscriber may belong to a subchannel
+        local callbacks = callback.value.channel:changeCallbacks()
 
-        return table.remove(self.callbacks, callback.index)
+        callback.value.removed = true
+        return table.remove(callbacks, callback.index)
       end
     end,
 
     publish = function(self, result, ...)
-      for i = 1, #self.callbacks do
-        local callback = self.callbacks[i]
+      -- callbacks may add, move and remove subscribers, see changeCallbacks
+      local callbacks = self.callbacks
+      self.published = callbacks
+
+      for i = 1, #callbacks do
+        local callback = callbacks[i]
 
         -- if it doesn't have a predicate, or it does and it's true then run it
-        if not callback.options.predicate or callback.options.predicate(...) then
+        if not callback.removed and
+          (not callback.options.predicate or callback.options.predicate(...))
+        then
            -- just take the first result and insert it into the result table
           local value, continue = callback.fn(...)
 

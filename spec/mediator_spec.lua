@@ -1,4 +1,6 @@
 describe("mediator", function()
+  -- busted uses mediator itself, so the installed version is already loaded
+  package.loaded['mediator'] = nil
   local Mediator = require 'mediator'
   local c, testfn, testfn2, testfn3
 
@@ -303,5 +305,153 @@ describe("mediator", function()
 
     assert.are.equal(olddata, "didn't read lol")
     assert.are_not.equal(olddata2, "didn't read lol")
+  end)
+
+  describe("with several subscribers", function()
+    local log
+
+    -- returns a callback that writes its name into the log
+    local function logger(name)
+      return function()
+        log = log .. name
+        return nil, true
+      end
+    end
+
+    local function published(...)
+      log = ""
+      m:publish({ ... })
+      return log
+    end
+
+    it("accepts every number as priority", function()
+      m:subscribe({ "test" }, logger("a"))
+      m:subscribe({ "test" }, logger("b"), { priority = 0 })
+      m:subscribe({ "test" }, logger("c"), { priority = -1 })
+      m:subscribe({ "test" }, logger("d"), { priority = 2.5 })
+      m:subscribe({ "test" }, logger("e"), { priority = 99 })
+
+      assert.are.equal("cdbae", published("test"))
+    end)
+
+    it("does not change the options of the caller", function()
+      local options = { priority = 1 }
+
+      m:subscribe({ "test" }, logger("a"), options)
+      m:subscribe({ "test" }, logger("b"), options)
+
+      assert.are.same({ priority = 1 }, options)
+      assert.are.equal("ba", published("test"))
+    end)
+
+    it("keeps a changed priority within bounds", function()
+      m:subscribe({ "test" }, logger("a"))
+      local sub = m:subscribe({ "test" }, logger("b"))
+      local channel = m:getChannel({ "test" })
+
+      channel:setPriority(sub.id, 0)
+      assert.are.equal("ba", published("test"))
+
+      channel:setPriority(sub.id, 99)
+      assert.are.equal("ab", published("test"))
+    end)
+
+    it("ignores the priority of an unknown subscriber", function()
+      m:subscribe({ "test" }, logger("a"))
+
+      assert.has_no.errors(function()
+        m:getChannel({ "test" }):setPriority(-1, 1)
+      end)
+      assert.are.equal("a", published("test"))
+    end)
+
+    it("changes the priority in the subchannel of the subscriber", function()
+      m:subscribe({ "test" }, logger("a"))
+      m:subscribe({ "test", "level2" }, logger("b"))
+      local sub = m:subscribe({ "test", "level2" }, logger("c"))
+
+      m:getChannel({ "test" }):setPriority(sub.id, 1)
+
+      assert.are.equal("a", published("test"))
+      assert.are.equal("cba", published("test", "level2"))
+    end)
+
+    it("removes only the subscriber of the subchannel", function()
+      m:subscribe({ "test" }, logger("a"))
+      local sub = m:subscribe({ "test", "level2" }, logger("b"))
+
+      assert.are.equal(sub, m:removeSubscriber(sub.id, { "test" }))
+      assert.are.equal("a", published("test", "level2"))
+    end)
+
+    it("does not use an id again", function()
+      local ids = {}
+
+      for _ = 1, 5000 do
+        local id = m:subscribe({ "test" }, testfn).id
+        assert(not ids[id], "id used twice")
+        ids[id] = true
+        m:removeSubscriber(id, { "test" })
+      end
+    end)
+
+    it("knows the channel of a subscriber", function()
+      local sub = m:subscribe({ "test", "level2" }, testfn)
+
+      assert.are.equal(m:getChannel({ "test", "level2" }), sub.channel)
+    end)
+
+    it("can remove subscribers while publishing", function()
+      local first, third
+
+      first = m:subscribe({ "test" }, function()
+        log = log .. "a"
+        m:removeSubscriber(first.id, { "test" })
+        m:removeSubscriber(third.id, { "test" })
+        return nil, true
+      end)
+      m:subscribe({ "test" }, logger("b"))
+      third = m:subscribe({ "test" }, logger("c"))
+      m:subscribe({ "test" }, logger("d"))
+
+      assert.are.equal("abd", published("test"))
+      assert.are.equal("bd", published("test"))
+    end)
+
+    it("calls new subscribers from the next publish on", function()
+      local added = false
+
+      m:subscribe({ "test" }, function()
+        log = log .. "a"
+        if not added then
+          added = true
+          m:subscribe({ "test" }, logger("b"), { priority = 1 })
+          m:subscribe({ "test" }, logger("c"))
+        end
+        return nil, true
+      end)
+
+      assert.are.equal("a", published("test"))
+      assert.are.equal("bac", published("test"))
+    end)
+
+    it("can publish to the same channel in a callback", function()
+      local sub, depth = nil, 0
+
+      sub = m:subscribe({ "test" }, function()
+        log = log .. "a"
+        depth = depth + 1
+        if depth < 3 then
+          m:publish({ "test" })
+        else
+          m:removeSubscriber(sub.id, { "test" })
+        end
+        return nil, true
+      end)
+      m:subscribe({ "test" }, logger("b"))
+
+      assert.are.equal("aaabbb", published("test"))
+      assert.are.equal("b", published("test"))
+    end)
   end)
 end)
