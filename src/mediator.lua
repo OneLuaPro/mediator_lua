@@ -98,7 +98,9 @@ local function Channel(namespace, parent)
     end,
 
     addChannel = function(self, namespace)
-      self.channels[namespace] = Channel(namespace, self)
+      -- an existing channel stays, otherwise its subscribers would be lost
+      self.channels[namespace] = self.channels[namespace] or
+        Channel(namespace, self)
       return self.channels[namespace]
     end,
 

@@ -75,6 +75,14 @@ describe("mediator", function()
     assert.are_not.equal(c.channels["level2"], nil)
   end)
 
+  it("keeps an existing subchannel and its subscribers", function()
+    local channel = c:addChannel("level2")
+    local sub1 = channel:addSubscriber(testfn)
+
+    assert.are.equal(channel, c:addChannel("level2"))
+    assert.are.equal(sub1, c:getSubscriber(sub1.id).value)
+  end)
+
   it("can check if a subchannel has been added", function()
     c:addChannel("level2")
     assert.is.truthy(c:hasChannel("level2"), true)
