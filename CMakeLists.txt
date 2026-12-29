@@ -38,8 +38,8 @@
 # Available architectures (-A ...) are: Win32, x64, ARM, ARM64
 #
 # Note: As mediator does not comprise any files to be compiled and linked (just
-# files to be installed properly) the mention of architecture or config is
-# somewhat arbitrary.
+# the documentation to be created and files to be installed properly) the mention
+# of architecture or config is somewhat arbitrary.
 
 # ------------------------------------------------------------------------------
 # General definitions
@@ -79,8 +79,6 @@ project(mediator)
 # ------------------------------------------------------------------------------
 # Other settings
 set(CMAKE_VERBOSE_MAKEFILE OFF)
-# mediator has nothing to build, only some files to install
-set(CMAKE_SKIP_INSTALL_ALL_DEPENDENCY TRUE)
 
 # ------------------------------------------------------------------------------
 # Setup GNU-alike installatin directories
@@ -96,6 +94,40 @@ set(INSTALL_TOP_LDIR
   ${INSTALL_DATAROOTDIR}/lua/${liblua_VERSION_MAJOR}.${liblua_VERSION_MINOR})
 
 # ------------------------------------------------------------------------------
-# Install mediator files and docs
+# Install mediator files
 install(FILES src/mediator.lua DESTINATION ${INSTALL_TOP_LDIR})
-install(FILES README.html DESTINATION ${INSTALL_DOCDIR})
+
+# ------------------------------------------------------------------------------
+# Create mediator.html from README.md and install it. The version number comes
+# from _VERSION in src/mediator.lua.
+find_program(PANDOC_EXECUTABLE pandoc DOC "Path to pandoc executable")
+if(NOT PANDOC_EXECUTABLE)
+  if(WIN32)
+    message(FATAL_ERROR "Pandoc not found, it is needed to create mediator.html.")
+  endif()
+  message(STATUS "Pandoc not found, mediator.html is not created.")
+  return()
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/mediator.lua)
+file(STRINGS src/mediator.lua MEDIATOR_VERSION REGEX "_VERSION = \"[0-9.]+\"")
+string(REGEX MATCH "[0-9]+(\\.[0-9]+)*" MEDIATOR_VERSION "${MEDIATOR_VERSION}")
+if(NOT MEDIATOR_VERSION)
+  message(FATAL_ERROR "No version number found in src/mediator.lua.")
+endif()
+message(STATUS "mediator version      : ${MEDIATOR_VERSION}")
+set(MEDIATOR_HTML "${CMAKE_CURRENT_BINARY_DIR}/mediator.html")
+add_custom_command(
+  OUTPUT "${MEDIATOR_HTML}"
+  COMMAND ${PANDOC_EXECUTABLE} README.md -f gfm -t html5 -s
+  --shift-heading-level-by=-1 --toc --toc-depth=2
+  --metadata lang=en "--metadata=date:Version ${MEDIATOR_VERSION}"
+  --embed-resources --css doc/mediator.css -o "${MEDIATOR_HTML}"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/doc/mediator.css"
+  "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "Converting README.md to mediator.html"
+  VERBATIM
+)
+add_custom_target(mediator_doc ALL DEPENDS "${MEDIATOR_HTML}")
+install(FILES "${MEDIATOR_HTML}" DESTINATION ${INSTALL_DOCDIR})
